@@ -505,6 +505,12 @@ impl Session {
                         ServerMsg::TaskFailed { task_id, message }
                             if task_is_scoped(response.task_id, task_id, task) =>
                         {
+                            if let Some(items) = playlists {
+                                eprintln!(
+                                    "Warning: playlist track counts are incomplete: {message}"
+                                );
+                                return Ok(items);
+                            }
                             return Err(CliError(message));
                         }
                         ServerMsg::Error { message } if response.seq == seq => {
@@ -1042,6 +1048,50 @@ mod tests {
         set_playlist_track_count(&mut playlists, "two", 12);
         assert_eq!(playlists[0].track_count, 0);
         assert_eq!(playlists[1].track_count, 12);
+    }
+
+    #[test]
+    fn playlist_list_survives_count_failure() {
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let (event_tx, event_rx) = mpsc::channel();
+        let (_wake_tx, wake_rx) = mpsc::channel();
+        let link =
+            mkpclient_driver_link_core::LinkDriver::new(cmd_tx, event_rx, Arc::new(LinkTrace));
+        let (_unused_link, native) = link_native::spawn(Arc::new(LinkTrace), Notifier::noop());
+        let mut session = Session {
+            link,
+            _native: native,
+            wake_rx,
+            next_seq: 0,
+            next_task: 0,
+        };
+        for (seq, msg) in [
+            (
+                1,
+                ServerMsg::Playlists {
+                    playlists: vec![playlist("one", "One", 0)],
+                },
+            ),
+            (
+                0,
+                ServerMsg::TaskFailed {
+                    task_id: 1,
+                    message: "count unavailable".into(),
+                },
+            ),
+        ] {
+            event_tx
+                .send(LinkEvent::Frame(Box::new(Response {
+                    seq,
+                    task_id: Some(1),
+                    msg,
+                })))
+                .unwrap();
+        }
+
+        let playlists = session.playlists().unwrap();
+        assert_eq!(playlists.len(), 1);
+        assert_eq!(playlists[0].id, "one");
     }
 
     #[test]
